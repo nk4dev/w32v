@@ -1,0 +1,125 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id        String   @id @default(cuid())
+  address   String   @unique
+  username  String?
+  bio       String?
+  avatar    String?
+  createdAt DateTime @default(now())
+  videos    Video[]
+  likes     VideoLike[]
+  views     VideoView[]
+  comments  Comment[]
+  donations Donation[] @relation("DonationSender")
+  received  Donation[] @relation("DonationReceiver")
+}
+
+model Video {
+  id           String      @id @default(cuid())
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       String
+  title        String
+  description  String?
+  originalName String
+  filename     String      @unique
+  thumbnailUrl String?
+  contentType  String?
+  size         Int?
+  duration     Int?        // duration in seconds
+  status       VideoStatus @default(PROCESSING)
+  viewCount    Int         @default(0)
+  likeCount    Int         @default(0)
+  category     String?
+  tags         String[]    @default([])
+  isPublic     Boolean     @default(true)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  likes        VideoLike[]
+  views        VideoView[]
+  comments     Comment[]
+  donations    Donation[]
+  commentCount Int         @default(0)
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([category])
+}
+
+model VideoLike {
+  id        String   @id @default(cuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  videoId   String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, videoId])
+  @@index([videoId])
+}
+
+model VideoView {
+  id        String   @id @default(cuid())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId    String?
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  videoId   String
+  ipAddress String?
+  userAgent String?
+  watchTime Int?     // watch time in seconds
+  createdAt DateTime @default(now())
+
+  @@index([videoId])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  videoId   String
+  content   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([videoId])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+model Donation {
+  id            String   @id @default(cuid())
+  sender        User     @relation("DonationSender", fields: [senderId], references: [id], onDelete: Cascade)
+  senderId      String
+  receiver      User     @relation("DonationReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
+  receiverId    String
+  video         Video?   @relation(fields: [videoId], references: [id], onDelete: SetNull)
+  videoId       String?
+  amount        String   // Wei amount as string
+  txHash        String   @unique
+  message       String?
+  createdAt     DateTime @default(now())
+
+  @@index([senderId])
+  @@index([receiverId])
+  @@index([videoId])
+  @@index([createdAt])
+}
+
+enum VideoStatus {
+  PROCESSING
+  READY
+  FAILED
+}
