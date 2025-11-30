@@ -38,3 +38,6 @@ bun.lock
 .next
 
 /src/generated/prisma
+
+cache/
+artifacts/

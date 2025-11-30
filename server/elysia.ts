@@ -6,6 +6,8 @@ import { prisma } from '../src/lib/prisma'
 import { mkdirSync, existsSync } from 'fs'
 import path from 'path'
 
+declare const Bun: any
+
 // Simple multipart handling using native FormData parsing
 // We'll read the raw request for file blobs via request.formData()
 
@@ -60,12 +62,35 @@ const app = new Elysia()
       return { error: e.message || 'Failed to fetch balance' }
     }
   })
+  .get('/api/videos/feed', async ({ query }) => {
+    const limit = Number((query as any).limit) || 20
+    const videos = await prisma.video.findMany({
+      where: { status: 'READY', isPublic: true },
+      take: limit,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        user: {
+          select: {
+            id: true,
+            address: true,
+            username: true,
+            avatar: true
+          }
+        }
+      }
+    })
+    return { videos }
+  })
   .get('/api/videos', async ({ query }) => {
     const { address } = query as { address?: string }
     if (!address) return { videos: [] }
     const user = await prisma.user.findUnique({ where: { address } })
     if (!user) return { videos: [] }
     const videos = await prisma.video.findMany({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } })
+    return { videos }
+  })
+  .get("/api/homepageVideoLists", async ({ query }) => {
+    const videos = await prisma.video.findMany({ orderBy: { createdAt: 'desc' } })
     return { videos }
   })
   .post('/api/videos/upload', async ({ request, set, query }) => {
@@ -372,6 +397,281 @@ const app = new Elysia()
       orderBy: { createdAt: 'desc' }
     })
     return { donations }
+  })
+  // Membership Endpoints
+  .post('/api/membership/tier', async ({ request, query, set }) => {
+    const { address } = query as { address?: string }
+    const body = await request.json().catch(() => ({}))
+    const { name, description, priceWei, chain, benefits, nftContract, nftTokenId } = body as {
+      name?: string
+      description?: string
+      priceWei?: string
+      chain?: 'ETHEREUM' | 'POLYGON' | 'BTC'
+      benefits?: string[]
+      nftContract?: string
+      nftTokenId?: string
+    }
+
+    if (!address || !name || !priceWei || !chain) {
+      set.status = 400
+      return { error: 'address, name, priceWei, and chain required' }
+    }
+
+    try {
+      const creator = await prisma.user.findUnique({ where: { address } })
+      if (!creator) {
+        set.status = 404
+        return { error: 'Creator not found' }
+      }
+
+      const tier = await prisma.membershipTier.create({
+        data: {
+          creatorId: creator.id,
+          name: name.trim(),
+          description: description?.trim() || null,
+          priceWei,
+          chain,
+          benefits: benefits || [],
+          nftContract: nftContract || null,
+          nftTokenId: nftTokenId || null,
+          isActive: true,
+        }
+      })
+
+      return { success: true, tier }
+    } catch (e: any) {
+      set.status = 500
+      console.error(e)
+      return { error: e.message }
+    }
+  })
+  .get('/api/membership/tiers/:creatorId', async ({ params, set }) => {
+    const { creatorId } = params
+    try {
+      const creator = await prisma.user.findUnique({ where: { address: creatorId } })
+      if (!creator) {
+        set.status = 404
+        return { error: 'Creator not found' }
+      }
+
+      const tiers = await prisma.membershipTier.findMany({
+        where: {
+          creatorId: creator.id,
+          isActive: true
+        },
+        include: {
+          creator: { select: { address: true, username: true, avatar: true } },
+          subscriptions: { where: { status: 'ACTIVE' }, select: { id: true } }
+        },
+        orderBy: { priceWei: 'asc' }
+      })
+
+      const tiersWithCount = tiers.map(tier => ({
+        ...tier,
+        subscriberCount: tier.subscriptions.length,
+        subscriptions: undefined
+      }))
+
+      return { tiers: tiersWithCount }
+    } catch (e: any) {
+      set.status = 500
+      console.error(e)
+      return { error: e.message }
+    }
+  })
+  .post('/api/membership/subscribe', async ({ request, query, set }) => {
+    const { address } = query as { address?: string }
+    const body = await request.json().catch(() => ({}))
+    const { tierId, txHash, amount, durationMonths } = body as {
+      tierId?: string
+      txHash?: string
+      amount?: string
+      durationMonths?: number
+    }
+
+    if (!address || !tierId || !txHash || !amount) {
+      set.status = 400
+      return { error: 'address, tierId, txHash, and amount required' }
+    }
+
+    try {
+      const user = await prisma.user.findUnique({ where: { address } })
+      if (!user) {
+        set.status = 404
+        return { error: 'User not found' }
+      }
+
+      const tier = await prisma.membershipTier.findUnique({
+        where: { id: tierId },
+        include: { creator: true }
+      })
+      if (!tier || !tier.isActive) {
+        set.status = 404
+        return { error: 'Membership tier not found or inactive' }
+      }
+
+      const months = durationMonths || 1
+      const startDate = new Date()
+      const expiryDate = new Date(startDate)
+      expiryDate.setMonth(expiryDate.getMonth() + months)
+
+      // Check for existing active subscription
+      const existing = await prisma.membershipSubscription.findUnique({
+        where: { userId_tierId: { userId: user.id, tierId: tier.id } }
+      })
+
+      let subscription
+      if (existing) {
+        // Extend existing subscription
+        const newExpiry = new Date(existing.expiryDate > new Date() ? existing.expiryDate : startDate)
+        newExpiry.setMonth(newExpiry.getMonth() + months)
+
+        subscription = await prisma.membershipSubscription.update({
+          where: { id: existing.id },
+          data: {
+            status: 'ACTIVE',
+            expiryDate: newExpiry,
+            lastPaymentDate: startDate,
+          }
+        })
+      } else {
+        // Create new subscription
+        subscription = await prisma.membershipSubscription.create({
+          data: {
+            userId: user.id,
+            tierId: tier.id,
+            status: 'ACTIVE',
+            startDate,
+            expiryDate,
+            lastPaymentDate: startDate,
+            autoRenew: false,
+            nftMinted: false,
+          }
+        })
+      }
+
+      // Record payment
+      const payment = await prisma.membership.create({
+        data: {
+          creatorId: tier.creatorId,
+          tierId: tier.id,
+          subscriberAddress: user.address,
+          txHash,
+          amount,
+          chain: tier.chain,
+          startDate,
+          expiryDate,
+          nftMinted: false,
+        }
+      })
+
+      return { success: true, subscription, payment }
+    } catch (e: any) {
+      set.status = 500
+      return { error: e.message }
+    }
+  })
+  .get('/api/membership/check/:userId/:creatorId', async ({ params, set }) => {
+    const { userId, creatorId } = params
+    try {
+      const user = await prisma.user.findUnique({ where: { address: userId } })
+      const creator = await prisma.user.findUnique({ where: { address: creatorId } })
+
+      if (!user || !creator) {
+        set.status = 404
+        return { error: 'User or creator not found' }
+      }
+
+      const subscription = await prisma.membershipSubscription.findFirst({
+        where: {
+          userId: user.id,
+          tier: { creatorId: creator.id },
+          status: 'ACTIVE',
+          expiryDate: { gt: new Date() }
+        },
+        include: {
+          tier: {
+            select: { name: true, benefits: true, nftContract: true, nftTokenId: true }
+          }
+        }
+      })
+
+      return {
+        isActive: !!subscription,
+        subscription: subscription || null
+      }
+    } catch (e: any) {
+      set.status = 500
+      return { error: e.message }
+    }
+  })
+  .get('/api/membership/subscriptions/:userId', async ({ params, set }) => {
+    const { userId } = params
+    try {
+      const user = await prisma.user.findUnique({ where: { address: userId } })
+      if (!user) {
+        set.status = 404
+        return { error: 'User not found' }
+      }
+
+      const subscriptions = await prisma.membershipSubscription.findMany({
+        where: { userId: user.id },
+        include: {
+          tier: {
+            include: {
+              creator: { select: { address: true, username: true, avatar: true } }
+            }
+          }
+        },
+        orderBy: { startDate: 'desc' }
+      })
+
+      return { subscriptions }
+    } catch (e: any) {
+      set.status = 500
+      return { error: e.message }
+    }
+  })
+
+  .get('/api/users/:address', async ({ params, set }) => {
+    const { address } = params
+    try {
+      const user = await prisma.user.findUnique({
+        where: { address },
+        include: {
+          _count: {
+            select: {
+              videos: true,
+            }
+          }
+        }
+      })
+
+      if (!user) {
+        set.status = 404
+        return { error: 'User not found' }
+      }
+
+      const subscriberCount = await prisma.membershipSubscription.count({
+        where: {
+          tier: {
+            creatorId: user.id
+          },
+          status: 'ACTIVE',
+          expiryDate: { gt: new Date() }
+        }
+      })
+
+      return {
+        user: {
+          ...user,
+          subscriberCount
+        }
+      }
+    } catch (e: any) {
+      set.status = 500
+      return { error: e.message }
+    }
   })
 
 app.listen(process.env.ELYSIA_PORT || 4000)

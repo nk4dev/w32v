@@ -19,6 +19,8 @@ export default function Layout({ children }) {
             <div className="flex gap-3 text-sm md:text-base items-center">
               <Link href="/" className="hover:text-blue-400">Home</Link>
               <Link href="/upload" className="hover:text-blue-400">Upload</Link>
+              <Link href="/memberships" className="hover:text-blue-400">Memberships</Link>
+              <Link href="/creator/membership" className="hover:text-blue-400">Create Tier</Link>
               <Link href="/balance" className="hover:text-blue-400">Balance</Link>
               <Link href="/signup" className="hover:text-blue-400">Wallet</Link>
               <Providers>

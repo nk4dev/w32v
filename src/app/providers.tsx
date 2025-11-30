@@ -1,7 +1,7 @@
 "use client";
 
 import { WagmiProvider, createConfig, http } from "wagmi";
-import { injected } from "wagmi";
+import { metaMask } from "wagmi/connectors";
 import { mainnet, sepolia, polygon, polygonAmoy, localhost, foundry, hardhat } from "wagmi/chains";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -16,7 +16,6 @@ const config = createConfig({
     [polygon.id]: http(),
     [polygonAmoy.id]: http(),
   },
-  connectors: [injected()],
 });
 
 const queryClient = new QueryClient();
